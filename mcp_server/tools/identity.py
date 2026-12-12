@@ -24,7 +24,7 @@ def _is_my_aliases_target(config: dict, canonical_name: str) -> bool:
     """True if `canonical_name` collides (case-insensitive) with any my_aliases value."""
     _, my_aliases = get_aliases(config)
     needle = (canonical_name or "").strip().lower()
-    return any((a or "").strip().lower() == needle for a in my_aliases)
+    return any(str(a or "").strip().lower() == needle for a in my_aliases)
 
 
 def _build_aliases_text(config: dict) -> str:
@@ -37,12 +37,12 @@ def _build_aliases_text(config: dict) -> str:
     user_aliases, my_aliases = get_aliases(config)
     parts = []
     if my_aliases:
-        parts.append("## Current User Aliases (my_aliases)\n" + ", ".join(my_aliases))
+        parts.append("## Current User Aliases (my_aliases)\n" + ", ".join(str(a) for a in my_aliases))
     if user_aliases:
         parts.append("## Known Users")
         for group in user_aliases:
             name = group.get("canonical_name", "")
-            aliases = ", ".join(group.get("aliases", []))
+            aliases = ", ".join(str(a) for a in group.get("aliases") or [])
             tag = " [internal]" if group.get("internal") else ""
 
             role = (group.get("role") or "").strip()

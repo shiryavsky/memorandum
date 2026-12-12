@@ -432,3 +432,45 @@ def test_channel_extra_carries_issue_ids_from_name():
 
     upserted = mock_db.upsert_channel.call_args[0][0]
     assert upserted["extra"] == {"issue_ids": ["PL-15491"]}
+
+# ── sync state on failed fetch ───────────────────────────────────────────
+
+@rsps.activate
+def test_failed_posts_fetch_keeps_previous_sync_state():
+    """A failing posts request must not advance last_update_at.
+
+    Advancing it would ask "since now" on the next run and drop every post
+    that arrived in the window that failed to download.
+    """
+    _register_me()
+    _register_teams()
+    _register_channels()
+    rsps.add(rsps.GET, f"{API}/channels/ch1/posts", status=500)
+    _register_user()
+
+    saved_ts = 1705312100000
+    mock_db = MagicMock()
+    conn = _make_connector(db=mock_db, db_callback=MagicMock(return_value=saved_ts))
+    conn.connect()
+    conn.fetch_messages(default_since_ms=0)
+
+    upserted = mock_db.upsert_channel.call_args[0][0]
+    assert upserted["last_update_at"] == saved_ts
+
+
+@rsps.activate
+def test_successful_fetch_advances_sync_state_to_now():
+    _register_me()
+    _register_teams()
+    _register_channels()
+    _register_posts()
+    _register_user()
+
+    saved_ts = 1705312100000
+    mock_db = MagicMock()
+    conn = _make_connector(db=mock_db, db_callback=MagicMock(return_value=saved_ts))
+    conn.connect()
+    conn.fetch_messages(default_since_ms=0)
+
+    upserted = mock_db.upsert_channel.call_args[0][0]
+    assert upserted["last_update_at"] > saved_ts

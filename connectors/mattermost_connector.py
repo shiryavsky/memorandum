@@ -400,7 +400,7 @@ class MattermostConnector:
         current_time_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
         if since_ms:
-            messages, _ = self._fetch_channel_posts(resolved, since_ms, current_time_ms)
+            messages, _, _ = self._fetch_channel_posts(resolved, since_ms, current_time_ms)
         else:
             data = self._get(
                 f"/channels/{resolved['id']}/posts",
@@ -421,13 +421,19 @@ class MattermostConnector:
         messages.sort(key=lambda m: m["timestamp"])
         return messages[-limit:]
 
-    def _fetch_channel_posts(self, channel: dict, since_ms: int, current_time_ms: int) -> tuple[list[dict], int]:
+    def _fetch_channel_posts(
+        self, channel: dict, since_ms: int, current_time_ms: int
+    ) -> tuple[list[dict], int, bool]:
         """Fetch all posts from a channel using iterative since-pagination.
 
         Returns:
-            Tuple of (messages list, oldest_update_at)
+            Tuple of (messages list, oldest_update_at, failed). `failed` is True
+            when a request for this channel errored out: the caller must then
+            keep the previous sync state, otherwise the posts in the skipped
+            window are never requested again.
         """
         messages = []
+        failed = False
         batch_num = 0
         oldest_in_batch = current_time_ms
         seen_ids = set()
@@ -440,6 +446,7 @@ class MattermostConnector:
                 posts_data = self._get(f"/channels/{channel['id']}/posts", params=params)
             except requests.RequestException as e:
                 logger.warning(f"[{self.source_name}/{channel.get('name')}] Failed to fetch posts: {e}")
+                failed = True
                 break
 
             posts = posts_data.get("posts", {})
@@ -482,7 +489,7 @@ class MattermostConnector:
             since_ms = oldest_update - 1
             oldest_in_batch = oldest_update
 
-        return messages, oldest_in_batch
+        return messages, oldest_in_batch, failed
 
     def fetch_messages(
         self,
@@ -551,7 +558,7 @@ class MattermostConnector:
                 if since_ms is None:
                     since_ms = default_since_ms
 
-                channel_messages, oldest_update = self._fetch_channel_posts(
+                channel_messages, oldest_update, fetch_failed = self._fetch_channel_posts(
                     channel, since_ms, current_time_ms
                 )
 
@@ -562,7 +569,14 @@ class MattermostConnector:
                 else:
                     channels_skipped += 1
 
-                # Always upsert channel metadata and sync state
+                # Always upsert channel metadata; the sync state only advances
+                # when the fetch succeeded, so a failed request is retried on
+                # the next run instead of silently swallowing its window.
+                state_ts = since_ms if fetch_failed else current_time_ms
+                if fetch_failed:
+                    logger.warning(
+                        f"[{self.source_name}/{channel_name}] Fetch failed; keeping sync state at {state_ts}"
+                    )
                 if self._db:
                     from pipeline.ingest import parse_channel_issue_ids  # lazy
                     issue_ids = parse_channel_issue_ids(
@@ -579,7 +593,7 @@ class MattermostConnector:
                             "team_name": channel.get("team_name", ""),
                             "channel_type": channel.get("type"),
                             "extra": {"issue_ids": issue_ids} if issue_ids else None,
-                            "last_update_at": current_time_ms,
+                            "last_update_at": state_ts,
                         })
                         logger.debug(f"[{channel_name}] Upserted channel state: {current_time_ms}")
                     except Exception as e:

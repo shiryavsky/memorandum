@@ -41,8 +41,11 @@ class AliasResolver:
         self._meta: dict[str, dict] = {}
         for group in user_aliases:
             canonical = group.get("canonical_name", "")
-            for alias in group.get("aliases", []):
-                self._map[alias.lower()] = canonical
+            for alias in group.get("aliases") or []:
+                # config.yaml is hand-editable: a phone number typed without
+                # quotes arrives as int, and an unguarded `.lower()` would kill
+                # the whole ingest run. Coerce instead.
+                self._map[str(alias).lower()] = canonical
             if canonical:
                 self._canonicals[canonical.lower()] = canonical
                 if "internal" in group:
@@ -51,7 +54,7 @@ class AliasResolver:
                 if meta:
                     self._meta[canonical] = meta
 
-        self._my_aliases: list[str] = [a.lower() for a in my_aliases]
+        self._my_aliases: list[str] = [str(a).lower() for a in my_aliases]
         self._internal_domains: set[str] = {
             d.lower().strip().lstrip("@") for d in (internal_domains or []) if d
         }

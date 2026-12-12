@@ -288,3 +288,22 @@ def test_reports_to_unknown_canonical_does_not_crash():
         {"canonical_name": "Alex", "aliases": ["alex"], "reports_to": "Ghost Person"},
     ], MY_ALIASES)
     assert r.get_meta("Alex")["reports_to"] == "Ghost Person"
+
+# ── non-string aliases ───────────────────────────────────────────────────────
+
+
+def test_non_string_alias_is_coerced_instead_of_crashing():
+    """config.yaml is hand-editable: an unquoted phone arrives as int.
+
+    One unquoted alias used to raise AttributeError and kill the whole
+    ingest run, so coercion here is what keeps sync alive.
+    """
+    r = _resolver(user_aliases=[
+        {"canonical_name": "andrey.pogodin", "aliases": ["andrey", 89066495000]},
+    ])
+    assert r.resolve("89066495000") == "andrey.pogodin"
+
+
+def test_non_string_my_alias_is_coerced():
+    r = AliasResolver(ALIASES, ["john", 89066495001])  # type: ignore[arg-type]
+    assert r.mentions_me("номер 89066495001 в чате") is True
