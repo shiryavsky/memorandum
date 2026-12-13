@@ -11,6 +11,60 @@ This document captures the WHY that doesn't fit in commit messages.
 
 ---
 
+## Channel sync state only advances on a successful fetch
+
+A channel's `last_update_at` — the watermark the next run passes as `since`
+to the Mattermost API — is now written only when the posts request actually
+succeeded. A failed request leaves the previous state in place and logs
+`keeping sync state at <ts>`.
+
+- **Why.** `fetch_messages` upserted `last_update_at: current_time_ms` at the
+  end of every channel iteration, unconditionally. `_fetch_channel_posts`
+  swallows `requests.RequestException` with a warning and returns an empty
+  batch, so the two outcomes — "channel is quiet" and "the request failed" —
+  were indistinguishable to the caller. The failure case then moved the
+  watermark forward to *now*, and the next run asked for posts since now:
+  everything that arrived during the outage window was skipped permanently.
+  Quiet channels are cheap to re-scan (one request, inserts dedupe on
+  `db.exists`), so the asymmetry isn't worth defending the other way round.
+- **Why partial success counts as failure.** Re-fetching page 1 of a batch is
+  free because inserts dedupe by message id; dropping the tail because page 2
+  timed out is not recoverable.
+- **How.** `_fetch_channel_posts` returns `(messages, oldest_update_at, failed)`;
+  `fetch_messages` computes `state_ts = since_ms if fetch_failed else
+  current_time_ms` and hands that to `upsert_channel`.
+
+Touchpoints: `connectors/mattermost_connector.py` (`_fetch_channel_posts`
+signature and `failed` flag, the `state_ts` selection, the warning log),
+`tests/test_mattermost_connector.py` (failed fetch keeps the previous state;
+successful fetch still advances it).
+
+---
+
+## Aliases are coerced to strings before resolution
+
+`AliasResolver` lowercases every alias and every `my_aliases` entry through
+`str()`, and the MCP alias listing joins them the same way.
+
+- **Why.** `config.yaml` is meant to be edited by hand, and a phone number
+  typed without quotes loads as `int`. The ingest resolver called
+  `alias.lower()` on it and the whole 15-minute collection cycle died with
+  `AttributeError: 'int' object has no attribute 'lower'` — one missing quote
+  pair silently stopped all four sources until someone read the journal. The
+  MCP side had the same defect one layer up: `", ".join(aliases)` raised
+  `TypeError: sequence item 1: expected str instance, int found`.
+- **Why not validate on load.** A wrong-but-harmless alias type isn't worth
+  refusing to start: the resolver's job is matching, and `str()` preserves the
+  operator's intent for any scalar. Validation would also only move the
+  failure, since the file can be edited between runs.
+
+Touchpoints: `pipeline/alias_resolver.py` (alias and `my_aliases` coercion),
+`mcp_server/tools/identity.py` (`_is_my_aliases_target`, `_build_aliases_text`),
+`tests/test_alias_resolver.py` (a non-string alias still resolves; a
+non-string `my_aliases` entry still feeds `mentions_me`).
+
+---
+
 ## Ingest lookback becomes an explicit `ingest.lookback_minutes` knob
 
 The default `since` window used by new channels (no saved state yet) and
